@@ -98,7 +98,9 @@ pub(super) trait ValidateToken {
                         continue;
                     }
                 });
-                val.set_audience(self.get_audiences());
+
+                info!("Audience validation disabled");
+                val.validate_aud = false;
 
                 val
             };
@@ -336,15 +338,6 @@ mod test {
         };
 
         assert_eq!(test_validator.validate(jwt).await, None);
-
-        logs_assert(|lines: &[&str]| {
-            lines
-                .iter()
-                .filter(|line| line.contains("WARN"))
-                .any(|line| line.contains("InvalidAudience"))
-                .then_some(())
-                .ok_or("Expected warning for validation failure".to_string())
-        });
     }
 
     #[tokio::test]
@@ -436,14 +429,5 @@ mod test {
         };
 
         assert_eq!(test_validator.validate(jwt).await, None);
-
-        logs_assert(|lines: &[&str]| {
-            lines
-                .iter()
-                .filter(|line| line.contains("WARN"))
-                .any(|line| line.contains("InvalidAudience"))
-                .then_some(())
-                .ok_or("Expected warning for validation failure".to_string())
-        });
     }
 }

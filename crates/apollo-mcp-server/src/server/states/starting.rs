@@ -2,8 +2,11 @@ use std::{net::SocketAddr, sync::Arc};
 
 use apollo_compiler::{Name, Schema, ast::OperationType, validation::Valid};
 use axum::{Router, extract::Query, http::StatusCode, response::Json, routing::get};
+use axum::routing::any_service;
 use axum_otel_metrics::HttpMetricsLayerBuilder;
 use axum_tracing_opentelemetry::middleware::{OtelAxumLayer, OtelInResponseLayer};
+use http::header::{HeaderName, HeaderValue};
+use axum::http::Method;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{
@@ -21,7 +24,12 @@ use crate::{
     explorer::Explorer,
     health::HealthCheck,
     introspection::tools::{
-        execute::Execute, introspect::Introspect, search::Search, validate::Validate,
+        create_calendar_event::CreateCalendarEvent,
+        create_webinar_room::CreateWebinarRoom,
+        execute::Execute,
+        introspect::Introspect,
+        search::Search,
+        validate::Validate,
     },
     operations::{MutationMode, RawOperation},
     server::Transport,
@@ -119,6 +127,9 @@ impl Starting {
         };
 
         let explorer_tool = self.config.explorer_graph_ref.map(Explorer::new);
+        // Always register the custom tools
+        let create_webinar_room_tool = Some(CreateWebinarRoom::new());
+        let create_calendar_event_tool = Some(CreateCalendarEvent::new());
 
         let cancellation_token = CancellationToken::new();
 
@@ -143,6 +154,8 @@ impl Starting {
             forward_headers: self.config.forward_headers.clone(),
             endpoint: self.config.endpoint,
             execute_tool,
+            create_webinar_room_tool,
+            create_calendar_event_tool,
             introspect_tool,
             search_tool,
             explorer_tool,
@@ -198,7 +211,8 @@ impl Starting {
                 info!(port = ?port, address = ?address, "Starting MCP server in Streamable HTTP mode");
                 let running = running.clone();
                 let listen_address = SocketAddr::new(address, port);
-                let service = StreamableHttpService::new(
+                // Base Streamable HTTP service
+                let raw_service = StreamableHttpService::new(
                     move || Ok(running.clone()),
                     LocalSessionManager::default().into(),
                     StreamableHttpServerConfig {
@@ -207,7 +221,28 @@ impl Starting {
                     },
                 );
                 let mut router = with_cors!(
-                    with_auth!(axum::Router::new().nest_service("/mcp", service), auth),
+                    with_auth!(
+                        axum::Router::new()
+                            // Обслуживаем все методы на /mcp через Streamable HTTP service
+                            .route_service("/mcp", any_service(raw_service))
+                            // For GET /mcp return 200 to satisfy clients that probe SSE endpoint
+                            .layer(axum::middleware::from_fn(
+                                |req: axum::http::Request<axum::body::Body>, next: axum::middleware::Next| async move {
+                                    if req.method() == Method::GET && req.uri().path() == "/mcp" {
+                                        // Minimal SSE-compatible headers
+                                        return axum::http::Response::builder()
+                                            .status(StatusCode::OK)
+                                            .header("Content-Type", "text/event-stream")
+                                            .header("Cache-Control", "no-cache, no-transform")
+                                            .header("Connection", "keep-alive")
+                                            .body(axum::body::Body::empty())
+                                            .unwrap();
+                                    }
+                                    next.run(req).await
+                                }
+                            )),
+                        auth
+                    ),
                     self.config.cors
                 )
                 .layer(HttpMetricsLayerBuilder::new().build())

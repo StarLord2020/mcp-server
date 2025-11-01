@@ -29,6 +29,8 @@ use crate::{
     headers::{ForwardHeaders, build_request_headers},
     health::HealthCheck,
     introspection::tools::{
+        create_webinar_room::{CREATE_WEBINAR_ROOM_TOOL_NAME, CreateWebinarRoom},
+        create_calendar_event::{CREATE_CALENDAR_EVENT_TOOL_NAME, CreateCalendarEvent},
         execute::{EXECUTE_TOOL_NAME, Execute},
         introspect::{INTROSPECT_TOOL_NAME, Introspect},
         search::{SEARCH_TOOL_NAME, Search},
@@ -45,6 +47,8 @@ pub(super) struct Running {
     pub(super) forward_headers: ForwardHeaders,
     pub(super) endpoint: Url,
     pub(super) execute_tool: Option<Execute>,
+    pub(super) create_webinar_room_tool: Option<CreateWebinarRoom>,
+    pub(super) create_calendar_event_tool: Option<CreateCalendarEvent>,
     pub(super) introspect_tool: Option<Introspect>,
     pub(super) search_tool: Option<Search>,
     pub(super) explorer_tool: Option<Explorer>,
@@ -258,6 +262,56 @@ impl ServerHandler for Running {
                     })
                     .await
             }
+            CREATE_WEBINAR_ROOM_TOOL_NAME => {
+                let headers = if let Some(axum_parts) =
+                    context.extensions.get::<axum::http::request::Parts>()
+                {
+                    build_request_headers(
+                        &self.headers,
+                        &self.forward_headers,
+                        &axum_parts.headers,
+                        &axum_parts.extensions,
+                        self.disable_auth_token_passthrough,
+                    )
+                } else {
+                    self.headers.clone()
+                };
+
+                self.create_webinar_room_tool
+                    .as_ref()
+                    .ok_or(tool_not_found(&tool_name))?
+                    .execute(graphql::Request {
+                        input: Value::from(request.arguments.clone()),
+                        endpoint: &self.endpoint,
+                        headers,
+                    })
+                    .await
+            }
+            CREATE_CALENDAR_EVENT_TOOL_NAME => {
+                let headers = if let Some(axum_parts) =
+                    context.extensions.get::<axum::http::request::Parts>()
+                {
+                    build_request_headers(
+                        &self.headers,
+                        &self.forward_headers,
+                        &axum_parts.headers,
+                        &axum_parts.extensions,
+                        self.disable_auth_token_passthrough,
+                    )
+                } else {
+                    self.headers.clone()
+                };
+
+                self.create_calendar_event_tool
+                    .as_ref()
+                    .ok_or(tool_not_found(&tool_name))?
+                    .execute(graphql::Request {
+                        input: Value::from(request.arguments.clone()),
+                        endpoint: &self.endpoint,
+                        headers,
+                    })
+                    .await
+            }
             VALIDATE_TOOL_NAME => {
                 self.validate_tool
                     .as_ref()
@@ -342,6 +396,18 @@ impl ServerHandler for Running {
                 .iter()
                 .map(|op| op.as_ref().clone())
                 .chain(self.execute_tool.as_ref().iter().map(|e| e.tool.clone()))
+                .chain(
+                    self.create_webinar_room_tool
+                        .as_ref()
+                        .iter()
+                        .map(|t| t.tool.clone()),
+                )
+                .chain(
+                    self.create_calendar_event_tool
+                        .as_ref()
+                        .iter()
+                        .map(|t| t.tool.clone()),
+                )
                 .chain(self.introspect_tool.as_ref().iter().map(|e| e.tool.clone()))
                 .chain(self.search_tool.as_ref().iter().map(|e| e.tool.clone()))
                 .chain(self.explorer_tool.as_ref().iter().map(|e| e.tool.clone()))
